@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vento sul giro</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: carta topografica, pratica, da ciclista
+   IDEA: legenda di una mappa del vento sul percorso
+   PICTURE: la traccia colorata contro/favore con frecce del vento
+   COLOUR/TYPE: terra chiara, inchiostro scuro, rosso contro, verde favore, giallo laterale; Overpass
+   LAYOUT: carica file in alto, numeri chiave, mappa grande, grafico km per km */
+:root{--bg:#fbfbf2;--ink:#13242e;--mut:#5b6b73;--line:#dcdccf;--sea:#bfe3ee;--card:#fff;
+--head:#d7301f;--tail:#1a9850;--cross:#e0a800;--calm:#9aa5ab;--acc:#d6127e}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1c24;--ink:#e8efe9;--mut:#9fb0b7;--line:#24404d;--card:#13262f;--sea:#17394a}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif}
+.band{padding:clamp(18px,3vw,40px) max(4vw,14px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.05;margin:0 0 6px;font-weight:800}
+.sub{color:var(--mut);margin:0 0 18px;max-width:62ch}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:22px;text-align:center;background:var(--card);cursor:pointer;transition:border-color .2s}
+.drop.on,.drop:hover{border-color:var(--acc)}
+.drop b{font-size:18px}
+.btn{font:inherit;font-weight:600;min-height:44px;padding:0 18px;border-radius:10px;border:0;background:var(--ink);color:var(--bg);cursor:pointer}
+.btn:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.form{display:none;flex-wrap:wrap;gap:12px;align-items:end;margin-top:14px;padding:14px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.form label{display:flex;flex-direction:column;font-size:14px;color:var(--mut);gap:4px}
+.form input{font:inherit;font-size:16px;min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+#msg{margin:12px 0 0;min-height:1.5em;font-weight:600}
+#msg.err{color:var(--head)}
+#out{display:none}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.k{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.k small{display:block;color:var(--mut);font-size:13px}
+.k strong{font-size:clamp(22px,3vw,30px);line-height:1.1;white-space:nowrap}
+.k span{display:block;font-size:13px;color:var(--mut)}
+.bar{display:flex;height:16px;border-radius:8px;overflow:hidden;margin:14px 0 6px}
+.bar div{height:100%}
+.leg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--mut)}
+.leg i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+#map{height:min(62vh,560px);border-radius:14px;border:1px solid var(--line);margin-top:18px;background:var(--sea)}
+.wa{width:34px;height:34px;display:grid;place-items:center}
+.wa svg{filter:drop-shadow(0 1px 1px rgba(0,0,0,.5))}
+.wl{font:700 11px Overpass,sans-serif;color:#13242e;background:#fff;border-radius:6px;padding:0 4px;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.fig{position:relative;height:300px;margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:14px;touch-action:pan-y}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+#read{min-height:1.6em;margin-top:8px;font-size:15px}
+.note{color:var(--mut);font-size:14px;margin-top:18px;max-width:75ch}
+h2{font-size:22px;margin:28px 0 8px}
+</style>
+</head>
+<body>
+<div class="band">
+  <h1>Che vento c'era sul giro?</h1>
+  <p class="sub">Carica la traccia GPX di un'uscita: la pagina prende il vento storico ora per ora lungo il percorso e ti mostra dove l'avevi contro, a favore o di lato.</p>
+  <label class="drop" id="drop"><input type="file" id="file" accept=".gpx,application/gpx+xml" hidden>
+    <b>Scegli il file GPX</b><br><span style="color:var(--mut)">oppure trascinalo qui</span></label>
+  <div class="form" id="form">
+    <div style="flex-basis:100%;font-size:15px">Il file non ha gli orari: dimmi quando sei partito e a che media, così stimo il passaggio in ogni punto.</div>
+    <label>Partenza<input type="datetime-local" id="start"></label>
+    <label>Media km/h<input type="number" id="speed" value="25" min="5" max="60" step="0.5" style="width:110px"></label>
+    <button class="btn" id="go">Calcola</button>
+  </div>
+  <p id="msg"></p>
+
+  <div id="out">
+    <h2 id="title"></h2>
+    <div class="kpi" id="kpi"></div>
+    <div class="bar" id="bar"></div>
+    <div class="leg">
+      <span><i style="background:var(--head)"></i>contro</span><span><i style="background:var(--cross)"></i>laterale</span>
+      <span><i style="background:var(--tail)"></i>a favore</span><span><i style="background:var(--calm)"></i>quasi calmo (&lt; 5 km/h)</span>
+    </div>
+    <div id="map"></div>
+    <div class="leg" style="margin-top:8px"><span>Colore della traccia = componente del vento lungo la direzione di marcia: rosso contro, giallo neutro/laterale, verde a favore. Le frecce indicano dove soffia il vento.</span></div>
+    <h2>Km per km</h2>
+    <div class="fig" id="fig"><svg id="svg"></svg></div>
+    <div id="read">Passa il dito o il mouse sul grafico per i dettagli.</div>
+    <p class="note">Dati: <a href="https://open-meteo.com" style="color:inherit">Open-Meteo</a> (rianalisi storica per i giri più vecchi di una settimana, modelli meteo per quelli recenti), vento a 10 m di altezza con griglia di qualche km. All'altezza del ciclista il vento è in genere più debole e ripari come alberi, case e valli non sono considerati: prendi i numeri come indicazione, non come misura.</p>
+  </div>
+  <p class="note" style="margin-top:28px">by sovaracing</p>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const rad=d=>d*Math.PI/180, deg=r=>r*180/Math.PI;
+const DIRS=['N','NE','E','SE','S','SO','O','NO'];
+const dirName=d=>DIRS[Math.round(((d%360)+360)%360/45)%8];
+let raw=null,name='',map=null,layer=null,hoverMk=null,P=[];
+
+function hav(a,b){const dLa=rad(b.lat-a.lat),dLo=rad(b.lon-a.lon);const x=Math.sin(dLa/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLo/2)**2;return 12742*Math.asin(Math.sqrt(x));}
+function bearing(a,b){const y=Math.sin(rad(b.lon-a.lon))*Math.cos(rad(b.lat));const x=Math.cos(rad(a.lat))*Math.sin(rad(b.lat))-Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(rad(b.lon-a.lon));return (deg(Math.atan2(y,x))+360)%360;}
+function msg(t,err){const m=$('#msg');m.textContent=t;m.className=err?'err':'';}
+const fmtH=ms=>new Date(ms).toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
+const fmtD=ms=>new Date(ms).toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+const ymd=ms=>new Date(ms).toISOString().slice(0,10);
+
+function parse(txt){
+  const doc=new DOMParser().parseFromString(txt,'application/xml');
+  if(doc.getElementsByTagName('parsererror').length) throw new Error('Il file non sembra un GPX valido.');
+  let nodes=[...doc.getElementsByTagName('trkpt')];
+  if(!nodes.length) nodes=[...doc.getElementsByTagName('rtept')];
+  const out=[];
+  for(const n of nodes){
+    const lat=+n.getAttribute('lat'),lon=+n.getAttribute('lon');
+    if(!isFinite(lat)||!isFinite(lon))continue;
+    const e=n.getElementsByTagName('ele')[0],t=n.getElementsByTagName('time')[0];
+    const tv=t?Date.parse(t.textContent.trim()):NaN;
+    out.push({lat,lon,ele:e?+e.textContent:null,t:isFinite(tv)?tv:null});
+  }
+  if(out.length<2) throw new Error('Nel file non ho trovato punti della traccia.');
+  const nm=doc.getElementsByTagName('name')[0];
+  return {pts:out,name:nm?nm.textContent.trim():''};
+}
+
+function prepare(pts){
+  // tieni punti distanti almeno 15 m, calcola distanza progressiva
+  const o=[{...pts[0],d:0}];
+  for(let i=1;i<pts.length;i++){const s=hav(o[o.length-1],pts[i]);if(s>=0.015||i===pts.length-1)o.push({...pts[i],d:o[o.length-1].d+s});}
+  return o;
+}
+
+function loadFile(f){
+  if(!f)return;
+  const r=new FileReader();
+  r.onload=()=>{
+    try{
+      const g=parse(r.result);raw=prepare(g.pts);name=g.name||f.name.replace(/\.gpx$/i,'');
+      const withT=raw.filter(p=>p.t!==null).length;
+      if(withT/raw.length>0.9 && raw[raw.length-1].t>raw[0].t){ $('#form').style.display='none'; run(); }
+      else{
+        $('#form').style.display='flex';
+        const d=new Date();d.setHours(9,0,0,0);d.setDate(d.getDate()-1);
+        if(!$('#start').value)$('#start').value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16);
+        msg(`Traccia letta: ${raw[raw.length-1].d.toFixed(1)} km. Inserisci partenza e media, poi Calcola.`);
+      }
+    }catch(e){msg(e.message,true);}
+  };
+  r.readAsText(f);
+}
+
+$('#file').addEventListener('change',e=>loadFile(e.target.files[0]));
+const drop=$('#drop');
+['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('on');}));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('on');}));
+drop.addEventListener('drop',e=>loadFile(e.dataTransfer.files[0]));
+$('#go').addEventListener('click',()=>{
+  const s=Date.parse($('#start').value),v=+$('#speed').value;
+  if(!isFinite(s)||!(v>0)){msg('Controlla data/ora di partenza e media.',true);return;}
+  raw.forEach(p=>p.t=s+p.d/v*3.6e6);run();
+});
+
+async function fetchWind(samples){
+  const t0=samples[0].t,t1=samples[samples.length-1].t,age=(Date.now()-t1)/864e5;
+  if(t0>Date.now()+3600e3) throw new Error('Il giro è nel futuro: questa pagina guarda solo il vento passato.');
+  const order=age>7?['archive','forecast']:['forecast','archive'];
+  const hourly='wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+  const res=new Array(samples.length);
+  for(let c=0;c<samples.length;c+=25){
+    const ch=samples.slice(c,c+25);
+    const q=`latitude=${ch.map(s=>s.lat.toFixed(3)).join(',')}&longitude=${ch.map(s=>s.lon.toFixed(3)).join(',')}&hourly=${hourly}&start_date=${ymd(t0-3600e3)}&end_date=${ymd(t1+3600e3)}&timezone=GMT&wind_speed_unit=kmh`;
+    let data=null,lastErr='';
+    for(const src of order){
+      const url=(src==='archive'?'https://archive-api.open-meteo.com/v1/archive?':'https://api.open-meteo.com/v1/forecast?')+q;
+      try{const r=await fetch(url);const j=await r.json();if(!r.ok||j.error){lastErr=j.reason||r.status;continue;}data=j;break;}
+      catch(e){lastErr='connessione non riuscita';}
+    }
+    if(!data) throw new Error('Non riesco a scaricare il vento ('+lastErr+'). Riprova tra poco.');
+    const arr=Array.isArray(data)?data:[data];
+    arr.forEach((a,i)=>{res[c+i]=a.hourly;});
+    msg(`Scarico il vento… ${Math.min(c+25,samples.length)}/${samples.length} punti`);
+  }
+  return samples.map((s,i)=>{
+    const h=res[i],T=h.time.map(x=>Date.parse(x+'Z'));
+    let k=T.findIndex(x=>x>s.t);if(k<=0)k=k===0?1:T.length-1;
+    const a=k-1,b=k,f=Math.min(1,Math.max(0,(s.t-T[a])/(T[b]-T[a]||1)));
+    const vec=j=>{const w=h.wind_speed_10m[j]??0,d=h.wind_direction_10m[j]??0;return[w*Math.sin(rad(d)),w*Math.cos(rad(d))];};
+    const va=vec(a),vb=vec(b),x=va[0]+(vb[0]-va[0])*f,y=va[1]+(vb[1]-va[1])*f;
+    const ga=h.wind_gusts_10m[a]??0,gb=h.wind_gusts_10m[b]??0;
+    return {...s,ws:Math.hypot(x,y),wd:(deg(Math.atan2(x,y))+360)%360,x,y,gust:ga+(gb-ga)*f};
+  });
+}
+
+function nearestIdx(d){let lo=0,hi=P.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(P[m].d<d)lo=m;else hi=m;}return d-P[lo].d<P[hi].d-d?lo:hi;}
+
+async function run(){
+  P=raw;const D=P[P.length-1].d;
+  const step=D<=60?3:D<=150?5:D/30;
+  const samples=[];
+  for(let sd=0;sd<=D+1e-6;sd+=step){const p=P[nearestIdx(Math.min(sd,D))];samples.push({lat:p.lat,lon:p.lon,t:p.t,d:p.d});}
+  if(samples[samples.length-1].d<D-0.5){const p=P[P.length-1];samples.push({lat:p.lat,lon:p.lon,t:p.t,d:p.d});}
+  msg('Scarico il vento…');
+  let W;
+  try{W=await fetchWind(samples);}catch(e){msg(e.message,true);return;}
+  // direzione di marcia (su ~150 m) e vento interpolato lungo i km
+  let j=0;
+  for(let i=0;i<P.length;i++){
+    let k=i;while(k<P.length-1&&P[k].d-P[i].d<0.15)k++;
+    P[i].brg=k>i?bearing(P[i],P[k]):(i?P[i-1].brg:0);
+    while(j<W.length-2&&W[j+1].d<P[i].d)j++;
+    const A=W[j],B=W[Math.min(j+1,W.length-1)],f=B.d>A.d?Math.min(1,Math.max(0,(P[i].d-A.d)/(B.d-A.d))):0;
+    const x=A.x+(B.x-A.x)*f,y=A.y+(B.y-A.y)*f;
+    P[i].ws=Math.hypot(x,y);P[i].wd=(deg(Math.atan2(x,y))+360)%360;P[i].gust=A.gust+(B.gust-A.gust)*f;
+    const rel=rad(P[i].wd-P[i].brg);
+    P[i].head=P[i].ws*Math.cos(rel);P[i].cross=Math.abs(P[i].ws*Math.sin(rel));
+    const a=Math.abs(((P[i].wd-P[i].brg)%360+540)%360-180);
+    P[i].cat=P[i].ws<5?'calm':a<=45?'head':a>=135?'tail':'cross';
+  }
+  // media mobile su ~400 m per il grafico (toglie il rumore delle curve)
+  {let a=0,b=0,sum=0;const pre=[0];for(let i=0;i<P.length-1;i++)pre.push(pre[i]+P[i].head*(P[i+1].d-P[i].d));
+   for(let i=0;i<P.length;i++){while(P[i].d-P[a].d>0.2)a++;while(b<P.length-1&&P[b+1].d-P[i].d<=0.2)b++;
+     const span=P[b].d-P[a].d;P[i].hs=span>0?(pre[b]-pre[a])/span:P[i].head;}}
+  render(W);
+  msg('');
+}
+
+function color(h){
+  const t=Math.max(-1,Math.min(1,h/25));
+  const mix=(c1,c2,f)=>c1.map((v,i)=>Math.round(v+(c2[i]-v)*f));
+  const Y=[242,193,46],R=[215,48,31],G=[26,152,80];
+  const c=t>=0?mix(Y,R,t):mix(Y,G,-t);return `rgb(${c})`;
+}
+
+function render(W){
+  $('#out').style.display='block';
+  const D=P[P.length-1].d;
+  const tot={head:0,tail:0,cross:0,calm:0},tt={head:0,tail:0,cross:0,calm:0};
+  let sumH=0,dH=0,sumT=0,dT=0,sumW=0,mov=0,gMax=0;
+  for(let i=0;i<P.length-1;i++){
+    const dd=P[i+1].d-P[i].d,dt=(P[i+1].t-P[i].t)/1000,p=P[i];
+    tot[p.cat]+=dd;sumW+=p.ws*dd;gMax=Math.max(gMax,p.gust);
+    if(dt>0&&dd/dt*3600>3){tt[p.cat]+=dt;mov+=dt;}
+    if(p.head>0){sumH+=p.head*dd;dH+=dd;}else{sumT+=-p.head*dd;dT+=dd;}
+  }
+  // tratto peggiore di 5 km (media componente contro)
+  const win=Math.min(5,D);let best={v:-1e9,a:0,b:0},lo=0,acc=0;
+  for(let i=0;i<P.length-1;i++){
+    acc+=P[i].head*(P[i+1].d-P[i].d);
+    while(P[i+1].d-P[lo].d>win){acc-=P[lo].head*(P[lo+1].d-P[lo].d);lo++;}
+    const span=P[i+1].d-P[lo].d;
+    if(span>=win*0.95&&acc/span>best.v)best={v:acc/span,a:P[lo].d,b:P[i+1].d};
+  }
+  const pc=(v,t)=>t>0?Math.round(v/t*100):0;
+  const dur=(P[P.length-1].t-P[0].t)/1000;
+  // direzione prevalente (media vettoriale)
+  let sx=0,sy=0;W.forEach(w=>{sx+=w.x;sy+=w.y;});const wdm=(deg(Math.atan2(sx,sy))+360)%360;
+  $('#title').textContent=`${name} · ${fmtD(P[0].t)}, ${fmtH(P[0].t)}–${fmtH(P[P.length-1].t)}`;
+  const K=[
+    ['Vento medio',`${(sumW/D).toFixed(0)} km/h`,`da ${dirName(wdm)} · raffiche fino a ${gMax.toFixed(0)}`],
+    ['Contro',`${pc(tot.head,D)}%`,`dei km · ${pc(tt.head,mov)}% del tempo`],
+    ['A favore',`${pc(tot.tail,D)}%`,`dei km · ${pc(tt.tail,mov)}% del tempo`],
+    ['Laterale',`${pc(tot.cross,D)}%`,`dei km · ${pc(tt.cross,mov)}% del tempo`],
+    ['Contro, in media',dH?`${(sumH/dH).toFixed(0)} km/h`:'–',`nei tratti a favore: ${dT?(sumT/dT).toFixed(0):'–'} km/h`],
+    ['Tratto peggiore',best.v>0?`km ${best.a.toFixed(0)}–${best.b.toFixed(0)}`:'nessuno',best.v>0?`${best.v.toFixed(0)} km/h contro di media`:'mai vento contro'],
+  ];
+  $('#kpi').innerHTML=K.map(k=>`<div class="k"><small>${k[0]}</small><strong>${k[1]}</strong><span>${k[2]}</span></div>`).join('');
+  $('#bar').innerHTML=[['head','--head'],['cross','--cross'],['tail','--tail'],['calm','--calm']].map(([c,v])=>`<div style="width:${tot[c]/D*100}%;background:var(${v})" title="${c}"></div>`).join('');
+  drawMap(W);draw();
+}
+
+function drawMap(W){
+  if(!map){
+    map=L.map('map');
+    const strade=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'© Esri, OpenStreetMap'}).addTo(map);
+    const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'© Esri'});
+    const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'});
+    L.control.layers({'Topografica':strade,'OpenStreetMap':osm,'Satellite':sat},null,{position:'topright'}).addTo(map);
+  }
+  if(layer)layer.remove();layer=L.layerGroup().addTo(map);
+  const ll=P.map(p=>[p.lat,p.lon]);
+  L.polyline(ll,{color:'#13242e',weight:9,opacity:.55}).addTo(layer);
+  let s=0;
+  for(let i=1;i<P.length;i++){
+    if(P[i].d-P[s].d>=0.2||i===P.length-1){
+      let h=0,dd=0;for(let k=s;k<i;k++){const x=P[k+1].d-P[k].d;h+=P[k].head*x;dd+=x;}
+      L.polyline(ll.slice(s,i+1),{color:color(dd?h/dd:0),weight:5,opacity:1}).addTo(layer);s=i;
+    }
+  }
+  const every=Math.max(1,Math.round(W.length/14));
+  W.forEach((w,i)=>{
+    if(i%every)return;
+    const html=`<div class="wa"><svg width="30" height="30" viewBox="-15 -15 30 30" style="transform:rotate(${w.wd+180}deg)"><path d="M0-13 L7 3 L2 1 L2 12 L-2 12 L-2 1 L-7 3Z" fill="#fff" stroke="#13242e" stroke-width="1.5"/></svg></div>`;
+    L.marker([w.lat,w.lon],{icon:L.divIcon({className:'',html,iconSize:[34,34],iconAnchor:[17,17]})})
+      .bindTooltip(`km ${w.d.toFixed(0)} · ${fmtH(w.t)}<br>${w.ws.toFixed(0)} km/h da ${dirName(w.wd)} · raffiche ${w.gust.toFixed(0)}`).addTo(layer);
+    L.marker([w.lat,w.lon],{icon:L.divIcon({className:'',html:`<span class="wl">${w.ws.toFixed(0)}</span>`,iconSize:[0,0],iconAnchor:[-14,-10]}),interactive:false}).addTo(layer);
+  });
+  L.circleMarker(ll[0],{radius:7,color:'#fff',weight:2,fillColor:'#13242e',fillOpacity:1}).bindTooltip('Partenza').addTo(layer);
+  hoverMk=L.circleMarker(ll[0],{radius:8,color:'#fff',weight:3,fillColor:'#d6127e',fillOpacity:1,opacity:0,fillOpacity:0}).addTo(layer);
+  map.fitBounds(L.latLngBounds(ll),{padding:[20,20]});
+  setTimeout(()=>map.invalidateSize(),50);
+}
+
+const svg=$('#svg'),fig=$('#fig');let geo=null;
+function draw(){
+  if(!P.length||!P[0].brg&&P[0].brg!==0)return;
+  const Wd=fig.clientWidth,H=fig.clientHeight,ml=44,mr=12,mt=14,mb=26,narrow=Wd<520;
+  const D=P[P.length-1].d,hasE=P.some(p=>p.ele!==null);
+  const hTop=mt,hBot=hasE?H*0.64:H-mb,eTop=H*0.7,eBot=H-mb;
+  const m=Math.max(10,...P.map(p=>Math.max(Math.abs(p.head),p.ws)))*1.08;
+  const X=d=>ml+(Wd-ml-mr)*d/D,Y=v=>hTop+(hBot-hTop)*(1-(v+m)/(2*m)),y0=Y(0);
+  const step=Math.max(1,Math.ceil(P.length/(Wd*1.5)));
+  const pts=P.filter((p,i)=>i%step===0||i===P.length-1);
+  const area='M'+X(0)+','+y0+pts.map(p=>`L${X(p.d).toFixed(1)},${Y(p.hs).toFixed(1)}`).join('')+`L${X(D)},${y0}Z`;
+  const wsLine='M'+pts.map(p=>`${X(p.d).toFixed(1)},${Y(p.ws).toFixed(1)}`).join('L');
+  let g=`<defs><clipPath id="up"><rect x="0" y="0" width="${Wd}" height="${y0}"/></clipPath><clipPath id="dn"><rect x="0" y="${y0}" width="${Wd}" height="${H}"/></clipPath></defs>`;
+  const tick=m>40?20:10;
+  for(let v=-Math.floor(m/tick)*tick;v<=m;v+=tick){g+=`<line x1="${ml}" x2="${Wd-mr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`;if(!narrow||v===0)g+=`<text x="${ml-6}" y="${Y(v)+4}" text-anchor="end" font-size="11" fill="var(--mut)">${v}</text>`;}
+  g+=`<path d="${area}" fill="var(--head)" opacity=".85" clip-path="url(#up)"/><path d="${area}" fill="var(--tail)" opacity=".85" clip-path="url(#dn)"/>`;
+  g+=`<path d="${wsLine}" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-dasharray="3 3" opacity=".6"/>`;
+  g+=`<text x="${ml+6}" y="${hTop+12}" font-size="12" fill="var(--head)" font-weight="700">contro ▲</text><text x="${ml+6}" y="${hBot-6}" font-size="12" fill="var(--tail)" font-weight="700">a favore ▼</text>`;
+  if(!narrow)g+=`<text x="${Wd-mr}" y="${hTop+12}" font-size="11" text-anchor="end" fill="var(--mut)">km/h · tratteggio = vento totale</text>`;
+  if(hasE){
+    const es=pts.filter(p=>p.ele!==null),e0=Math.min(...es.map(p=>p.ele)),e1=Math.max(...es.map(p=>p.ele))||e0+1;
+    const YE=e=>eBot-(eBot-eTop)*(e-e0)/((e1-e0)||1);
+    g+=`<path d="M${X(es[0].d)},${eBot}`+es.map(p=>`L${X(p.d).toFixed(1)},${YE(p.ele).toFixed(1)}`).join('')+`L${X(es[es.length-1].d)},${eBot}Z" fill="var(--mut)" opacity=".35"/>`;
+    g+=`<text x="${ml-6}" y="${eTop+8}" text-anchor="end" font-size="11" fill="var(--mut)">${Math.round(e1)} m</text><text x="${ml-6}" y="${eBot}" text-anchor="end" font-size="11" fill="var(--mut)">${Math.round(e0)}</text>`;
+  }
+  const kt=D>150?50:D>60?20:D>25?10:5;
+  for(let k=0;k<=D;k+=kt){g+=`<text x="${X(k)}" y="${H-8}" text-anchor="middle" font-size="11" fill="var(--mut)">${k}${k===0?'':''}</text>`;}
+  g+=`<line id="cur" x1="0" x2="0" y1="${mt}" y2="${H-mb}" stroke="var(--acc)" stroke-width="2" opacity="0"/>`;
+  svg.innerHTML=g;geo={X,D,ml,mr,Wd};
+}
+const ro=new ResizeObserver(draw);ro.observe(fig);
+function hover(ev){
+  if(!geo)return;
+  const r=fig.getBoundingClientRect(),cx=(ev.touches?ev.touches[0].clientX:ev.clientX)-r.left;
+  const d=Math.max(0,Math.min(geo.D,(cx-geo.ml)/(geo.Wd-geo.ml-geo.mr)*geo.D)),p=P[nearestIdx(d)];
+  const c=svg.querySelector('#cur');c.setAttribute('x1',geo.X(p.d));c.setAttribute('x2',geo.X(p.d));c.setAttribute('opacity',1);
+  const lab={head:'contro',tail:'a favore',cross:'laterale',calm:'quasi calmo'}[p.cat];
+  $('#read').innerHTML=`<b>km ${p.d.toFixed(1)}</b> · ore ${fmtH(p.t)} · vento ${p.ws.toFixed(0)} km/h da ${dirName(p.wd)} (raffiche ${p.gust.toFixed(0)}) · vai verso ${dirName(p.brg)} · <b style="color:${p.head>0?'var(--head)':'var(--tail)'}">${Math.abs(p.head).toFixed(0)} km/h ${p.head>0?'contro':'a favore'}</b>, ${p.cross.toFixed(0)} laterale → ${lab}${p.ele!==null?' · '+Math.round(p.ele)+' m':''}`;
+  if(hoverMk){hoverMk.setLatLng([p.lat,p.lon]);hoverMk.setStyle({opacity:1,fillOpacity:1});}
+}
+fig.addEventListener('mousemove',hover);fig.addEventListener('touchmove',hover,{passive:true});fig.addEventListener('touchstart',hover,{passive:true});
+}
+</script>
+</body>
+</html>
